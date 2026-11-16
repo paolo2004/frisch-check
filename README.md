@@ -11,10 +11,9 @@ Produkte werden nie gelöscht, sondern als **VERBRAUCHT** oder **WEGGEWORFEN** m
 ## Projektstruktur
 
 ```
-frisch_check/
-├── pom.xml                                maßgeblicher Build (Maven)
+frischcheck/
+├── pom.xml
 ├── mvnw, mvnw.cmd, .mvn/                  Maven Wrapper (kein lokales Maven nötig)
-├── build.gradle, settings.gradle, gradle/ Überbleibsel vom Spring-Initializr-Gerüst, wird nicht genutzt
 └── src/
     ├── main/
     │   ├── java/com/codewithpaolo/frischcheck/
@@ -62,8 +61,7 @@ frisch_check/
     │   │           ├── EmailNotificationSender.java
     │   │           └── TelegramNotificationSender.java
     │   └── resources/
-    │       ├── application.yml            Standard (H2, Zeitzone, Cron, Schwellen, Kanäle)
-    │       ├── application.properties     nur spring.application.name
+    │       ├── application.yml            Standard (H2, Cron, Schwellen, Kanäle)
     │       ├── application-prod.yml       PostgreSQL
     │       ├── templates/                 index.html, product-form.html, fragments.html
     │       └── static/css/app.css         mobile-first Styles
@@ -97,21 +95,6 @@ Tage bis Ablauf <= warning-days   -> WARNUNG
 sonst                             -> OK
 ```
 
-Die Stufe wird bei jeder Abfrage aus Ablaufdatum und Kategorie-Schwellen berechnet und nicht gespeichert.
-Ändert man die Schwellen einer Kategorie, gilt das sofort für alle Produkte. „Heute“ kommt aus einer zentralen
-`Clock` in der Zeitzone `app.timezone` (Standard `Europe/Berlin`), in Tests lässt sich das Datum dadurch fest setzen.
-
-**Statusregeln:**
-
-```
-AUF_LAGER -> VERBRAUCHT
-AUF_LAGER -> WEGGEWORFEN
-```
-
-Ein abgeschlossenes Produkt (VERBRAUCHT/WEGGEWORFEN) kann weder geändert noch zurück auf `AUF_LAGER` gesetzt
-werden. Der Zeitpunkt des Statuswechsels wird gespeichert (`statusChangedAt`) und dient als Grundlage für spätere
-Verlust-Auswertungen. Es gibt bewusst keinen DELETE-Endpunkt.
-
 ---
 
 ## Starten
@@ -130,10 +113,7 @@ Danach:
 
 - **Oberfläche:** http://localhost:8080 (auch am Handy im selben WLAN: `http://<IP-deines-PCs>:8080`)
 - **H2-Konsole:** http://localhost:8080/h2-console (JDBC-URL `jdbc:h2:file:./data/restaurant-db`, User `sa`, ohne Passwort)
-- **Tests:** `.\mvnw.cmd test` (Mockito wird über die Surefire-Konfiguration als Java-Agent geladen, damit es auch auf neueren JDKs läuft)
-
-Die H2-Datenbank liegt als Datei in `./data/` (per `.gitignore` ausgeschlossen). Die Daten bleiben also
-über Neustarts erhalten. Zum Zurücksetzen den Ordner löschen.
+- **Tests:** `.\mvnw.cmd test`
 
 > **Fehler „PKIX path building failed“ beim ersten Build?** Ein Virenscanner oder Firmen-Proxy prüft
 > HTTPS-Verbindungen, und Java kennt dessen Zertifikat nicht. Lösung: Java den Windows-Zertifikatsspeicher nutzen lassen:
@@ -141,27 +121,3 @@ Die H2-Datenbank liegt als Datei in `./data/` (per `.gitignore` ausgeschlossen).
 > $env:MAVEN_OPTS='-Djavax.net.ssl.trustStoreType=Windows-ROOT'
 > .\mvnw.cmd spring-boot:run
 > ```
-
-### Weboberfläche
-
-Mobile-first Thymeleaf-Oberfläche, gedacht für das Handy in der Küche:
-
-| Seite | Inhalt |
-|---|---|
-| `/` | **Bald ablaufend** (FEFO, mit Stufe und Text wie „läuft morgen ab“) und **alle Produkte auf Lager**. Je Produkt Buttons „Verbraucht“ und „Weggeworfen“. |
-| `/products/new` | Formular zum Erfassen eines Produkts (Eingangsdatum ist mit heute vorbelegt) |
-
-Die Oberfläche nutzt dieselben Services wie die REST-API. Kategorien werden aktuell nur über die API verwaltet.
-
-### Mit PostgreSQL (Profil `prod`)
-
-```bash
-docker run -d --name frischcheck-db -e POSTGRES_DB=frischcheck -e POSTGRES_USER=frischcheck \
-  -e POSTGRES_PASSWORD=frischcheck -p 5432:5432 postgres:17
-
-./mvnw spring-boot:run -Dspring-boot.run.profiles=prod
-```
-
-Zugangsdaten per Umgebungsvariablen: `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`.
-
----

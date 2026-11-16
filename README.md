@@ -11,9 +11,10 @@ Produkte werden nie gelöscht, sondern als **VERBRAUCHT** oder **WEGGEWORFEN** m
 ## Projektstruktur
 
 ```
-frischcheck/
-├── pom.xml
+frisch_check/
+├── pom.xml                                maßgeblicher Build (Maven)
 ├── mvnw, mvnw.cmd, .mvn/                  Maven Wrapper (kein lokales Maven nötig)
+├── build.gradle, settings.gradle, gradle/ Überbleibsel vom Spring-Initializr-Gerüst, wird nicht genutzt
 └── src/
     ├── main/
     │   ├── java/com/codewithpaolo/frischcheck/
@@ -61,7 +62,8 @@ frischcheck/
     │   │           ├── EmailNotificationSender.java
     │   │           └── TelegramNotificationSender.java
     │   └── resources/
-    │       ├── application.yml            Standard (H2, Cron, Schwellen, Kanäle)
+    │       ├── application.yml            Standard (H2, Zeitzone, Cron, Schwellen, Kanäle)
+    │       ├── application.properties     nur spring.application.name
     │       ├── application-prod.yml       PostgreSQL
     │       ├── templates/                 index.html, product-form.html, fragments.html
     │       └── static/css/app.css         mobile-first Styles
@@ -95,6 +97,21 @@ Tage bis Ablauf <= warning-days   -> WARNUNG
 sonst                             -> OK
 ```
 
+Die Stufe wird bei jeder Abfrage aus Ablaufdatum und Kategorie-Schwellen berechnet und nicht gespeichert.
+Ändert man die Schwellen einer Kategorie, gilt das sofort für alle Produkte. „Heute“ kommt aus einer zentralen
+`Clock` in der Zeitzone `app.timezone` (Standard `Europe/Berlin`), in Tests lässt sich das Datum dadurch fest setzen.
+
+**Statusregeln:**
+
+```
+AUF_LAGER -> VERBRAUCHT
+AUF_LAGER -> WEGGEWORFEN
+```
+
+Ein abgeschlossenes Produkt (VERBRAUCHT/WEGGEWORFEN) kann weder geändert noch zurück auf `AUF_LAGER` gesetzt
+werden. Der Zeitpunkt des Statuswechsels wird gespeichert (`statusChangedAt`) und dient als Grundlage für spätere
+Verlust-Auswertungen. Es gibt bewusst keinen DELETE-Endpunkt.
+
 ---
 
 ## Starten
@@ -113,7 +130,10 @@ Danach:
 
 - **Oberfläche:** http://localhost:8080 (auch am Handy im selben WLAN: `http://<IP-deines-PCs>:8080`)
 - **H2-Konsole:** http://localhost:8080/h2-console (JDBC-URL `jdbc:h2:file:./data/restaurant-db`, User `sa`, ohne Passwort)
-- **Tests:** `.\mvnw.cmd test`
+- **Tests:** `.\mvnw.cmd test` (Mockito wird über die Surefire-Konfiguration als Java-Agent geladen, damit es auch auf neueren JDKs läuft)
+
+Die H2-Datenbank liegt als Datei in `./data/` (per `.gitignore` ausgeschlossen). Die Daten bleiben also
+über Neustarts erhalten. Zum Zurücksetzen den Ordner löschen.
 
 > **Fehler „PKIX path building failed“ beim ersten Build?** Ein Virenscanner oder Firmen-Proxy prüft
 > HTTPS-Verbindungen, und Java kennt dessen Zertifikat nicht. Lösung: Java den Windows-Zertifikatsspeicher nutzen lassen:
@@ -121,6 +141,17 @@ Danach:
 > $env:MAVEN_OPTS='-Djavax.net.ssl.trustStoreType=Windows-ROOT'
 > .\mvnw.cmd spring-boot:run
 > ```
+
+### Weboberfläche
+
+Mobile-first Thymeleaf-Oberfläche, gedacht für das Handy in der Küche:
+
+| Seite | Inhalt |
+|---|---|
+| `/` | **Bald ablaufend** (FEFO, mit Stufe und Text wie „läuft morgen ab“) und **alle Produkte auf Lager**. Je Produkt Buttons „Verbraucht“ und „Weggeworfen“. |
+| `/products/new` | Formular zum Erfassen eines Produkts (Eingangsdatum ist mit heute vorbelegt) |
+
+Die Oberfläche nutzt dieselben Services wie die REST-API. Kategorien werden aktuell nur über die API verwaltet.
 
 ### Mit PostgreSQL (Profil `prod`)
 
@@ -134,167 +165,3 @@ docker run -d --name frischcheck-db -e POSTGRES_DB=frischcheck -e POSTGRES_USER=
 Zugangsdaten per Umgebungsvariablen: `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`.
 
 ---
-
-## Benachrichtigungen einrichten
-
-Beide Kanäle sind standardmäßig **aus**. Ohne aktiven Kanal landet die Warnung nur im Log.
-Mehrere Kanäle gleichzeitig sind möglich. Fällt einer aus, werden die anderen trotzdem bedient.
-
-### Telegram
-
-1. In Telegram **@BotFather** öffnen → `/newbot` → Token kopieren.
-2. Dem neuen Bot eine Nachricht schreiben (oder ihn in die Küchen-Gruppe aufnehmen).
-3. Chat-ID holen: `https://api.telegram.org/bot<TOKEN>/getUpdates` im Browser öffnen → `"chat":{"id": ...}`.
-4. Starten:
-   ```powershell
-   $env:TELEGRAM_BOT_TOKEN='123456:ABC...'
-   $env:TELEGRAM_CHAT_ID='-1001234567890'
-   .\mvnw.cmd spring-boot:run "-Dspring-boot.run.arguments=--app.notification.telegram.enabled=true"
-   ```
-
-### E-Mail
-
-In `application.yml` den auskommentierten Block `spring.mail` aktivieren (z. B. Gmail mit
-[App-Passwort](https://myaccount.google.com/apppasswords)), dann:
-
-```powershell
-$env:MAIL_USERNAME='dein.name@gmail.com'; $env:MAIL_PASSWORD='app-passwort'
-$env:MAIL_FROM='dein.name@gmail.com';     $env:MAIL_TO='kueche@restaurant.de'
-.\mvnw.cmd spring-boot:run "-Dspring-boot.run.arguments=--app.notification.email.enabled=true"
-```
-
-> Tokens und Passwörter gehören **nie** in die `application.yml` im Git-Repo, sondern nur in Umgebungsvariablen.
-
-### Uhrzeit & Schwellen ändern
-
-Alles in `src/main/resources/application.yml`:
-
-```yaml
-app:
-  expiry:
-    check-cron: "0 0 8 * * *"      # täglich 08:00 – z. B. "0 30 7 * * MON-SAT" = Mo–Sa 07:30
-    categories:
-      - name: Frischware
-        warning-days: 5
-        critical-days: 2
-```
-
-Kategorien aus der YAML werden nur beim **ersten** Start angelegt. Spätere Änderungen an bestehenden
-Kategorien laufen über die API (`PUT /api/categories/{id}`).
-
----
-
-## REST-API – Beispiel-Requests
-
-Basis-URL: `http://localhost:8080`. (Unter Windows PowerShell `curl.exe` statt `curl` verwenden, oder Git Bash.)
-
-### Kategorien
-
-```bash
-# Alle Kategorien (mit IDs – brauchst du beim Anlegen von Produkten)
-curl http://localhost:8080/api/categories
-
-# Neue Kategorie
-curl -X POST http://localhost:8080/api/categories \
-  -H "Content-Type: application/json" \
-  -d '{"name":"Obst & Gemüse","warningDays":4,"criticalDays":1}'
-
-# Schwellen ändern
-curl -X PUT http://localhost:8080/api/categories/1 \
-  -H "Content-Type: application/json" \
-  -d '{"name":"Frischware","warningDays":4,"criticalDays":2}'
-```
-
-### Produkte
-
-```bash
-# Produkt erfassen (receivedDate optional -> heute)
-curl -X POST http://localhost:8080/api/products \
-  -H "Content-Type: application/json" \
-  -d '{
-        "name": "Schlagsahne",
-        "categoryId": 3,
-        "storageLocation": "KUEHLSCHRANK",
-        "quantity": 3,
-        "unit": "LITER",
-        "expiryDate": "2026-10-02",
-        "receivedDate": "2026-09-29"
-      }'
-
-# Bald ablaufende Produkte (FEFO)
-curl http://localhost:8080/api/products/expiring
-
-# Alle Produkte, optional gefiltert
-curl "http://localhost:8080/api/products?status=WEGGEWORFEN"
-
-# Einzelnes Produkt / ändern
-curl http://localhost:8080/api/products/1
-curl -X PUT http://localhost:8080/api/products/1 -H "Content-Type: application/json" -d '{ ...wie POST... }'
-
-# Als verbraucht oder weggeworfen markieren
-curl -X PATCH http://localhost:8080/api/products/1/status \
-  -H "Content-Type: application/json" \
-  -d '{"status":"WEGGEWORFEN"}'
-
-# Ablaufprüfung sofort auslösen (statt bis 08:00 zu warten)
-curl -X POST http://localhost:8080/api/expiry-check
-```
-
-Erlaubte Werte:
-- `storageLocation`: `KUEHLSCHRANK`, `KUEHLHAUS`, `TIEFKUEHLER`, `TROCKENLAGER`, `GETRAENKELAGER`, `BAR`
-- `unit`: `STUECK`, `KG`, `GRAMM`, `LITER`, `MILLILITER`, `PACKUNG`, `FLASCHE`, `KISTE`
-- `status`: `AUF_LAGER`, `VERBRAUCHT`, `WEGGEWORFEN`
-
-### Beispiel-Antwort
-
-```json
-{
-  "id": 1,
-  "name": "Schlagsahne",
-  "categoryId": 3,
-  "categoryName": "Milchprodukte",
-  "storageLocation": "KUEHLSCHRANK",
-  "quantity": 3,
-  "unit": "LITER",
-  "expiryDate": "2026-09-30",
-  "receivedDate": "2026-09-29",
-  "status": "AUF_LAGER",
-  "daysUntilExpiry": 1,
-  "expiryLevel": "KRITISCH",
-  "expiryText": "läuft morgen ab"
-}
-```
-
-### Fehlerformat
-
-```json
-{
-  "timestamp": "2026-09-29T12:31:21",
-  "status": 400,
-  "error": "Bad Request",
-  "message": "Validierung fehlgeschlagen",
-  "path": "/api/products",
-  "fieldErrors": { "name": "darf nicht leer sein", "quantity": "muss größer als 0 sein" }
-}
-```
-
-| Status | Wann |
-|---|---|
-| 400 | Validierung fehlgeschlagen, kaputtes JSON, unbekannter Enum-Wert |
-| 404 | Produkt/Kategorie existiert nicht |
-| 409 | Fachregel verletzt (z. B. weggeworfenes Produkt erneut ändern, Kategorie doppelt) |
-| 500 | Unerwarteter Fehler (Details nur im Server-Log) |
-
-### Beispiel-Benachrichtigung
-
-```
-Ablaufwarnung: 2 Produkt(e) brauchen Aufmerksamkeit
-
-Stand: 29.09.2026
-
-ABGELAUFEN (1)
-- Hackfleisch (Fleisch & Fisch) – 2.5 kg – Kühlhaus – seit 2 Tagen abgelaufen (27.09.2026)
-
-KRITISCH (1)
-- Schlagsahne (Milchprodukte) – 3 l – Kühlschrank – läuft morgen ab (30.09.2026)
-```
